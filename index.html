@@ -4,6 +4,23 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OSM 編集エリア共有メッシュビューア</title>
+<meta property="og:title" content="OSM 編集エリア共有メッシュビューア">
+<meta property="og:description" content="OpenStreetMapの編集範囲を500mメッシュで共有・可視化するツール">
+<meta property="og:type" content="website">
+<meta property="og:image" content="">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="">
+<meta property="x:game:image" content="">
+<script>
+(function(){
+  var host = location.host;
+  if (!host || host === 'localhost' || host.startsWith('127.')) return;
+  var base = 'https://' + host;
+  document.querySelector('meta[property="og:image"]').content = base + '/og.jpg';
+  document.querySelector('meta[name="twitter:image"]').content = base + '/og.jpg';
+  document.querySelector('meta[property="x:game:image"]').content = base + '/x-banner.jpg';
+})();
+</script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <style>
   * { box-sizing: border-box; }
@@ -86,6 +103,14 @@
   </div>
 
   <div>
+    <label for="basemap">ベースマップ</label>
+    <select id="basemap">
+      <option value="osm" selected>OpenStreetMap</option>
+      <option value="gsi">国土地理院 航空写真</option>
+    </select>
+  </div>
+
+  <div>
     <label for="since">変更日以降（任意, YYYY-MM-DD）</label>
     <input type="date" id="since">
     <p class="note">指定するとその日付以降に変更された要素のみ対象にします（Overpassのchangedフィルタ）。</p>
@@ -131,6 +156,8 @@ let map, drawnItems, areaBounds = null;
 let gridLayers = {}; // user -> L.layerGroup
 let pointLayers = {}; // user -> L.layerGroup for raw points
 let cellData = {}; // key -> { bounds, users: Map }
+let baseLayers = {};
+let currentBase = null;
 
 function setCookie(name, value, days = 30) {
   const d = new Date();
@@ -150,6 +177,7 @@ function saveSettings() {
     setCookie('osmMeshCellsize', document.getElementById('cellsize').value);
     setCookie('osmMeshSince', document.getElementById('since').value);
     setCookie('osmMeshDisplay', document.getElementById('display-mode').value);
+    setCookie('osmMeshBasemap', document.getElementById('basemap').value);
   } catch (e) { /* ignore */ }
 }
 
@@ -165,23 +193,37 @@ function loadSettings() {
     if (since) document.getElementById('since').value = since;
     const disp = getCookie('osmMeshDisplay');
     if (disp) document.getElementById('display-mode').value = disp;
+    const base = getCookie('osmMeshBasemap');
+    if (base) document.getElementById('basemap').value = base;
   } catch (e) { /* ignore */ }
 }
 
 function initMap() {
   try {
     map = L.map('map').setView([35.681236, 139.767125], 13); // Tokyo
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+
+    baseLayers.osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       maxZoom: 19
-    }).addTo(map);
+    });
+
+    // 国土地理院 全国最新写真（シームレス）
+    baseLayers.gsi = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg', {
+      attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院</a>',
+      maxZoom: 18
+    });
+
+    currentBase = baseLayers.osm;
+    currentBase.addTo(map);
 
     drawnItems = new L.FeatureGroup();
     map.addLayer(drawnItems);
 
     loadSettings();
 
-    // Local file (file://) でレイアウトが確定するまで少し待つ
+    const savedBase = document.getElementById('basemap')?.value || 'osm';
+    switchBaseMap(savedBase);
+
     setTimeout(() => {
       if (map) map.invalidateSize();
     }, 200);
@@ -189,6 +231,13 @@ function initMap() {
     console.error('Map init error:', err);
     updateStatus('マップの初期化に失敗しました。ブラウザのコンソールを確認してください。\n（file:// で開いている場合は、簡易HTTPサーバーでの利用を推奨します）', 'error');
   }
+}
+
+function switchBaseMap(type) {
+  if (!map || !baseLayers[type]) return;
+  if (currentBase) map.removeLayer(currentBase);
+  currentBase = baseLayers[type];
+  currentBase.addTo(map);
 }
 
 function updateStatus(msg, type = '') {
@@ -675,6 +724,11 @@ document.getElementById('display-mode').addEventListener('change', () => {
     renderGrid(usernames);
     updateStatus('表示を切り替えました。', 'success');
   }
+});
+
+document.getElementById('basemap').addEventListener('change', (e) => {
+  switchBaseMap(e.target.value);
+  saveSettings();
 });
 
 initMap();
