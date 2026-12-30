@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OSM 編集エリア共有メッシュビューア</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; display: flex; height: 100vh; overflow: hidden; }
+  #sidebar { width: 380px; background: #f8f9fa; border-right: 1px solid #dee2e6; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  #map { flex: 1; height: 100%; min-height: 400px; background: #e9ecef; }
+  h1 { font-size: 1.25rem; margin: 0 0 8px 0; color: #1a73e8; }
+  label { display: block; font-weight: 600; margin-bottom: 4px; font-size: 0.9rem; }
+  textarea, input, select { width: 100%; padding: 8px; border: 1px solid #ced4da; border-radius: 4px; font-size: 0.9rem; }
+  textarea { height: 100px; resize: vertical; font-family: monospace; }
+  button { padding: 10px 16px; background: #1a73e8; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: 600; }
+  button:hover { background: #1557b0; }
+  button:disabled { background: #adb5bd; cursor: not-allowed; }
+  button.secondary { background: #6c757d; }
+  button.secondary:hover { background: #5a6268; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  #status { padding: 10px; background: #e9ecef; border-radius: 4px; font-size: 0.85rem; min-height: 60px; white-space: pre-wrap; border: 2px solid transparent; }
+  #status.error { background: #f8d7da; border-color: #f5c6cb; color: #721c24; }
+  #status.success { background: #d4edda; border-color: #c3e6cb; color: #155724; }
+  #status.working { background: #fff3cd; border-color: #ffeaa7; color: #856404; }
+  #legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .legend-item { display: flex; align-items: center; gap: 4px; font-size: 0.8rem; }
+  .color-box { width: 16px; height: 16px; border: 1px solid #333; border-radius: 2px; }
+  .note { font-size: 0.75rem; color: #6c757d; margin-top: 4px; }
+  #draw-info { font-size: 0.85rem; color: #495057; }
+</style>
+</head>
+<body>
+<div id="sidebar">
+  <h1>OSM 編集エリア共有<br><small style="font-weight:normal;color:#555;">500mメッシュビューア</small></h1>
+  
+  <div>
+    <label>エリア指定</label>
+    <div class="row">
+      <button id="use-bounds" type="button">現在の表示範囲を使用</button>
+      <button id="clear-area" type="button" class="secondary">エリアクリア</button>
+    </div>
+    <p id="draw-info" class="note">「現在の表示範囲を使用」ボタン、または下の市町村検索でエリアを指定してください。</p>
+  </div>
+
+  <div>
+    <label for="muni-search">市町村で検索（日本）</label>
+    <div class="row">
+      <input type="text" id="muni-search" placeholder="例: 渋谷区, 横浜市, 札幌市中央区">
+      <button id="muni-btn" type="button">検索</button>
+    </div>
+    <select id="muni-results" size="4" style="display:none; width:100%; margin-top:4px;"></select>
+    <p class="note">Nominatimで市区町村を検索し、境界の範囲をエリアに設定します。複数候補がある場合はリストから選択してください。</p>
+  </div>
+
+  <div>
+    <label for="usernames">OSMユーザー名（1行に1人）</label>
+    <textarea id="usernames" placeholder="例:&#10;user1&#10;user2&#10;user3"></textarea>
+    <p class="note">複数メンバーの編集範囲を色分け表示します。</p>
+  </div>
+
+  <div class="row">
+    <div>
+      <label for="mode">編集モード</label>
+      <select id="mode">
+        <option value="touched">過去に編集したことがある</option>
+        <option value="last">最終編集者である</option>
+      </select>
+    </div>
+    <div>
+      <label for="cellsize">メッシュサイズ (m)</label>
+      <input type="number" id="cellsize" value="500" min="100" max="2000" step="50">
+    </div>
+  </div>
+
+  <div>
+    <label for="display-mode">表示内容</label>
+    <select id="display-mode">
+      <option value="mesh" selected>メッシュのみ</option>
+      <option value="points">ポイントのみ</option>
+      <option value="both">メッシュ＋ポイント</option>
+    </select>
+    <p class="note">デフォルトはメッシュのみです。クエリ後に切り替え可能です。</p>
+  </div>
+
+  <div>
+    <label for="since">変更日以降（任意, YYYY-MM-DD）</label>
+    <input type="date" id="since">
+    <p class="note">指定するとその日付以降に変更された要素のみ対象にします（Overpassのchangedフィルタ）。</p>
+  </div>
+
+  <div class="row">
+    <button id="query-btn" type="button">クエリ実行</button>
+    <button id="clear-layers" type="button" class="secondary">結果クリア</button>
+  </div>
+
+  <div id="status">準備完了。エリアとユーザー名を指定してクエリを実行してください。</div>
+
+  <div>
+    <label>凡例</label>
+    <div id="legend"></div>
+  </div>
+
+  <div>
+    <button id="export-btn" type="button" class="secondary" disabled>メッシュをGeoJSONでエクスポート</button>
+    <p class="note">共有用に結果を保存できます。検索条件はクッキーで記憶します（外部サイトに置いても維持されます）。</p>
+  </div>
+
+  <p class="note">
+    ※ Overpass APIを使用。buildingとhighwayのみを抽出します。<br>
+    ※ 日付指定はデータ抽出後に適用します（表示・エクスポート時）。<br>
+    ※ メッシュは要素の中心点（center）を基に割り当てています。長いウェイは近似です。<br>
+    ※ データはOpenStreetMapの最新状態に基づきます（user_touchedは履歴を考慮）。<br>
+    ※ ファイルを直接開く（file://）と外部リソースやAPIがブロックされることがあります。問題がある場合は簡易HTTPサーバーで開いてください。<br>
+  </p>
+</div>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const COLORS = [
+  '#e41a1c', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00',
+  '#ffff33', '#a65628', '#f781bf', '#999999', '#66c2a5',
+  '#fc8d62', '#8da0cb', '#e78ac3', '#a6d854', '#ffd92f'
+];
+
+let map, drawnItems, areaBounds = null;
+let gridLayers = {}; // user -> L.layerGroup
+let pointLayers = {}; // user -> L.layerGroup for raw points
+let cellData = {}; // key -> { bounds, users: Map }
+
+function setCookie(name, value, days = 30) {
+  const d = new Date();
+  d.setTime(d.getTime() + days * 24 * 60 * 60 * 1000);
+  document.cookie = `${name}=${encodeURIComponent(value)};expires=${d.toUTCString()};path=/;SameSite=Lax`;
+}
+
+function getCookie(name) {
+  const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+function saveSettings() {
+  try {
+    setCookie('osmMeshUsers', document.getElementById('usernames').value);
+    setCookie('osmMeshMode', document.getElementById('mode').value);
+    setCookie('osmMeshCellsize', document.getElementById('cellsize').value);
+    setCookie('osmMeshSince', document.getElementById('since').value);
+    setCookie('osmMeshDisplay', document.getElementById('display-mode').value);
+  } catch (e) { /* ignore */ }
+}
+
+function loadSettings() {
+  try {
+    const users = getCookie('osmMeshUsers');
+    if (users) document.getElementById('usernames').value = users;
+    const mode = getCookie('osmMeshMode');
+    if (mode) document.getElementById('mode').value = mode;
+    const cell = getCookie('osmMeshCellsize');
+    if (cell) document.getElementById('cellsize').value = cell;
+    const since = getCookie('osmMeshSince');
+    if (since) document.getElementById('since').value = since;
+    const disp = getCookie('osmMeshDisplay');
+    if (disp) document.getElementById('display-mode').value = disp;
+  } catch (e) { /* ignore */ }
+}
+
+function initMap() {
+  try {
+    map = L.map('map').setView([35.681236, 139.767125], 13); // Tokyo
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      maxZoom: 19
+    }).addTo(map);
+
+    drawnItems = new L.FeatureGroup();
+    map.addLayer(drawnItems);
+
+    loadSettings();
+
+    // Local file (file://) でレイアウトが確定するまで少し待つ
+    setTimeout(() => {
+      if (map) map.invalidateSize();
+    }, 200);
+  } catch (err) {
+    console.error('Map init error:', err);
+    updateStatus('マップの初期化に失敗しました。ブラウザのコンソールを確認してください。\n（file:// で開いている場合は、簡易HTTPサーバーでの利用を推奨します）', 'error');
+  }
+}
+
+function updateStatus(msg, type = '') {
+  const el = document.getElementById('status');
+  el.textContent = msg;
+  el.className = type; // '' | 'error' | 'success' | 'working'
+}
+
+function getUsernames() {
+  return document.getElementById('usernames').value
+    .split('\n')
+    .map(s => s.trim())
+    .filter(s => s.length > 0);
+}
+
+function getColor(index) {
+  return COLORS[index % COLORS.length];
+}
+
+// Adjust hex color brightness (0=dark, 1=original/bright)
+function adjustBrightness(hex, factor) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const nr = Math.round(r * factor + 255 * (1 - factor) * 0.3);
+  const ng = Math.round(g * factor + 255 * (1 - factor) * 0.3);
+  const nb = Math.round(b * factor + 255 * (1 - factor) * 0.3);
+  return `#${nr.toString(16).padStart(2,'0')}${ng.toString(16).padStart(2,'0')}${nb.toString(16).padStart(2,'0')}`;
+}
+
+function generateGrid(bounds, cellSizeM) {
+  const cells = [];
+  const sw = bounds.getSouthWest();
+  const ne = bounds.getNorthEast();
+  const midLat = (sw.lat + ne.lat) / 2;
+  const mPerDegLat = 111320;
+  const mPerDegLon = 111320 * Math.cos(midLat * Math.PI / 180);
+  const dLat = cellSizeM / mPerDegLat;
+  const dLon = cellSizeM / mPerDegLon;
+
+  for (let lat = sw.lat; lat < ne.lat; lat += dLat) {
+    for (let lon = sw.lng; lon < ne.lng; lon += dLon) {
+      const cellBounds = L.latLngBounds(
+        [lat, lon],
+        [Math.min(lat + dLat, ne.lat), Math.min(lon + dLon, ne.lng)]
+      );
+      cells.push(cellBounds);
+    }
+  }
+  return cells;
+}
+
+function cellKey(bounds) {
+  const c = bounds.getCenter();
+  return `${c.lat.toFixed(6)},${c.lng.toFixed(6)}`;
+}
+
+async function queryOverpass(bbox, username, mode) {
+  const [south, west, north, east] = [bbox.getSouth(), bbox.getWest(), bbox.getNorth(), bbox.getEast()];
+  const safeUser = username.replace(/"/g, '\\"');
+  const userFilter = mode === 'touched' ? `user_touched:"${safeUser}"` : `user:"${safeUser}"`;
+
+  const query = `[out:json][timeout:60][maxsize:1073741824];
+(
+  nwr["building"](${south},${west},${north},${east})(${userFilter});
+  nwr["highway"](${south},${west},${north},${east})(${userFilter});
+);
+out center meta;`;
+
+  console.log('Overpass query:', query);
+
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter'
+  ];
+
+  let lastError = null;
+  for (const url of endpoints) {
+    try {
+      const body = new URLSearchParams({ data: query });
+      const res = await fetch(url, {
+        method: 'POST',
+        body: body,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        lastError = new Error(`Overpass ${url} error ${res.status}: ${text.slice(0, 150)}`);
+        continue;
+      }
+      const json = await res.json();
+      json._debugQuery = query;
+      json._endpoint = url;
+      return json;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('All Overpass endpoints failed');
+}
+
+function processElements(elements, username, gridCells, since) {
+  const userCells = new Set();
+  const points = [];
+  const sinceTime = since ? new Date(since + 'T00:00:00Z').getTime() : 0;
+
+  for (const el of elements) {
+    // Date filter after extraction
+    if (since && el.timestamp) {
+      const ts = new Date(el.timestamp).getTime();
+      if (ts < sinceTime) continue;
+    }
+
+    let lat, lon;
+    if (el.type === 'node') {
+      lat = el.lat;
+      lon = el.lon;
+    } else if (el.center) {
+      lat = el.center.lat;
+      lon = el.center.lon;
+    } else {
+      continue;
+    }
+    if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+    const point = L.latLng(lat, lon);
+    points.push({ latlng: point, timestamp: el.timestamp || '' });
+
+    for (const cell of gridCells) {
+      if (cell.contains(point)) {
+        const key = cellKey(cell);
+        if (!cellData[key]) cellData[key] = { bounds: cell, users: new Map() };
+        const entry = cellData[key].users.get(username) || { count: 0, latest: null };
+        entry.count++;
+        if (el.timestamp && (!entry.latest || el.timestamp > entry.latest)) {
+          entry.latest = el.timestamp;
+        }
+        cellData[key].users.set(username, entry);
+        userCells.add(key);
+        break;
+      }
+    }
+  }
+  if (!window._rawPoints) window._rawPoints = {};
+  window._rawPoints[username] = points;
+  return userCells.size;
+}
+
+function renderGrid(usernames) {
+  // Clear previous
+  Object.values(gridLayers).forEach(lg => map.removeLayer(lg));
+  Object.values(pointLayers).forEach(lg => map.removeLayer(lg));
+  gridLayers = {};
+  pointLayers = {};
+  const legend = document.getElementById('legend');
+  legend.innerHTML = '';
+
+  const displayMode = document.getElementById('display-mode')?.value || 'mesh';
+
+  usernames.forEach((user, idx) => {
+    const color = getColor(idx);
+    // Legend always
+    const item = document.createElement('div');
+    item.className = 'legend-item';
+    item.innerHTML = `<div class="color-box" style="background:${color}"></div><span>${user}</span>`;
+    legend.appendChild(item);
+  });
+
+  let drawn = 0;
+
+  // Draw mesh if needed
+  if (displayMode === 'mesh' || displayMode === 'both') {
+    // Collect per-user latest timestamps for brightness scaling
+    const userTimes = {};
+    for (const data of Object.values(cellData)) {
+      for (const [user, info] of data.users) {
+        if (info.latest) {
+          if (!userTimes[user]) userTimes[user] = [];
+          userTimes[user].push(new Date(info.latest).getTime());
+        }
+      }
+    }
+    const userRange = {};
+    for (const [user, times] of Object.entries(userTimes)) {
+      const min = Math.min(...times);
+      const max = Math.max(...times);
+      userRange[user] = { min, max, span: max - min || 1 };
+    }
+
+    usernames.forEach((user) => {
+      gridLayers[user] = L.layerGroup().addTo(map);
+    });
+    for (const [key, data] of Object.entries(cellData)) {
+      if (data.users.size === 0) continue;
+      let dominant = null;
+      let bestTs = '';
+      for (const [user, info] of data.users) {
+        if (info.latest && info.latest > bestTs) {
+          bestTs = info.latest;
+          dominant = user;
+        }
+      }
+      if (!dominant) dominant = [...data.users.keys()][0];
+      const baseColor = getColor(usernames.indexOf(dominant));
+      let color = baseColor;
+      let opacity = 0.4;
+      if (bestTs && userRange[dominant]) {
+        const t = new Date(bestTs).getTime();
+        const ratio = (t - userRange[dominant].min) / userRange[dominant].span;
+        // Newer = brighter (higher factor) and slightly more opaque
+        const factor = 0.45 + ratio * 0.55;
+        color = adjustBrightness(baseColor, factor);
+        opacity = 0.25 + ratio * 0.45;
+      }
+      const rect = L.rectangle(data.bounds, {
+        color: color,
+        weight: 2,
+        fillColor: color,
+        fillOpacity: opacity,
+        opacity: 0.9
+      });
+      const usersList = [...data.users.entries()]
+        .map(([u, i]) => `${u}: ${i.count}件${i.latest ? ' (最新: ' + i.latest.slice(0,10) + ')' : ''}`)
+        .join('<br>');
+      rect.bindPopup(`<b>メッシュ</b><br>${usersList}<br><small>新しいほど明るく表示</small>`);
+      if (gridLayers[dominant]) {
+        gridLayers[dominant].addLayer(rect);
+        drawn++;
+      }
+    }
+  }
+
+  // Draw points if needed
+  if (displayMode === 'points' || displayMode === 'both') {
+    if (window._rawPoints) {
+      usernames.forEach((user, idx) => {
+        const pts = window._rawPoints[user] || [];
+        if (pts.length === 0) return;
+        const color = getColor(idx);
+        const lg = L.layerGroup().addTo(map);
+        pointLayers[user] = lg;
+        pts.forEach(p => {
+          const m = L.circleMarker(p.latlng, {
+            radius: 5,
+            color: color,
+            weight: 1,
+            fillColor: color,
+            fillOpacity: 0.8
+          });
+          m.bindPopup(`${user}<br>${p.timestamp ? p.timestamp.slice(0,16) : ''}`);
+          lg.addLayer(m);
+        });
+      });
+    }
+  }
+
+  return drawn;
+}
+
+async function runQuery() {
+  const usernames = getUsernames();
+  if (usernames.length === 0) {
+    updateStatus('ユーザー名を入力してください。', 'error');
+    return;
+  }
+  if (!areaBounds) {
+    updateStatus('エリアを指定してください（市町村検索・矩形描画・表示範囲のいずれか）。', 'error');
+    return;
+  }
+  saveSettings();
+
+  const mode = document.getElementById('mode').value;
+  const cellSize = parseInt(document.getElementById('cellsize').value, 10) || 500;
+  const since = document.getElementById('since').value || null;
+
+  const btn = document.getElementById('query-btn');
+  btn.disabled = true;
+  cellData = {};
+  window._rawPoints = {};
+  Object.values(gridLayers).forEach(lg => map.removeLayer(lg));
+  Object.values(pointLayers).forEach(lg => map.removeLayer(lg));
+  gridLayers = {};
+  pointLayers = {};
+  document.getElementById('legend').innerHTML = '';
+  document.getElementById('export-btn').disabled = true;
+
+  const gridCells = generateGrid(areaBounds, cellSize);
+  if (gridCells.length > 5000) {
+    updateStatus(`警告: セル数が多すぎます (${gridCells.length})。エリアを小さくするかメッシュを大きくしてください。`, 'error');
+    btn.disabled = false;
+    return;
+  }
+  updateStatus(`グリッド生成: ${gridCells.length} セル\nクエリ開始...`, 'working');
+
+  let totalProcessed = 0;
+  const errors = [];
+
+  try {
+    for (let i = 0; i < usernames.length; i++) {
+      const user = usernames[i];
+      updateStatus(`クエリ中 (${i+1}/${usernames.length}): ${user}\nセル数: ${gridCells.length}`, 'working');
+      try {
+        const data = await queryOverpass(areaBounds, user, mode);
+        const count = processElements(data.elements || [], user, gridCells, since);
+        totalProcessed += (data.elements || []).length;
+        let debug = data._endpoint ? `\nエンドポイント: ${data._endpoint}` : '';
+        updateStatus(`完了 ${user}: ${data.elements?.length || 0} 要素, ${count} セルに割り当て${debug}`, 'working');
+        if ((data.elements || []).length === 0 && data._debugQuery) {
+          console.log('Query that returned 0:', data._debugQuery);
+        }
+      } catch (err) {
+        const msg = `${user}: ${err.message}`;
+        errors.push(msg);
+        updateStatus(`エラー ${msg}`, 'error');
+        console.error(err);
+      }
+      // Small delay to be nice to the server
+      await new Promise(r => setTimeout(r, 300));
+    }
+
+    const drawn = renderGrid(usernames);
+    const cellCount = Object.keys(cellData).length;
+    const pointCount = window._rawPoints ? Object.values(window._rawPoints).reduce((s, a) => s + a.length, 0) : 0;
+    let msg = `完了。\n処理要素数: ${totalProcessed}\n色付けセル: ${cellCount} (描画: ${drawn})\nポイント表示: ${pointCount}\nモード: ${mode === 'touched' ? '過去編集あり' : '最終編集者'}`;
+    if (errors.length) msg += `\nエラー:\n${errors.join('\n')}`;
+    if (totalProcessed === 0) {
+      msg += `\n\n※ 要素が0件です。\n・ユーザー名は大文字小文字を正確に（例: jun_meguro）\n・「変更日以降」を空にして再試行してください\n・モードを「最終編集者である」に変更して試してください\n・user_touched は履歴データが必要なため、一部のOverpassでは結果が少ない/0になることがあります`;
+      updateStatus(msg, 'error');
+    } else if (drawn === 0) {
+      msg += `\n\n※ 要素は取得できましたがセルに割り当てられませんでした。メッシュサイズを変えて再試行してください。`;
+      updateStatus(msg, 'error');
+    } else {
+      updateStatus(msg, errors.length ? 'error' : 'success');
+    }
+    document.getElementById('export-btn').disabled = cellCount === 0;
+  } catch (err) {
+    updateStatus(`予期しないエラー: ${err.message}\n詳細はブラウザのコンソールを確認してください。`, 'error');
+    console.error(err);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function exportGeoJSON() {
+  const features = [];
+  const usernames = getUsernames();
+  for (const [key, data] of Object.entries(cellData)) {
+    if (data.users.size === 0) continue;
+    let dominant = null;
+    let bestTs = '';
+    for (const [user, info] of data.users) {
+      if (info.latest && info.latest > bestTs) {
+        bestTs = info.latest;
+        dominant = user;
+      }
+    }
+    if (!dominant) dominant = [...data.users.keys()][0];
+    const sw = data.bounds.getSouthWest();
+    const ne = data.bounds.getNorthEast();
+    const coords = [[
+      [sw.lng, sw.lat],
+      [ne.lng, sw.lat],
+      [ne.lng, ne.lat],
+      [sw.lng, ne.lat],
+      [sw.lng, sw.lat]
+    ]];
+    features.push({
+      type: 'Feature',
+      properties: {
+        dominant_user: dominant,
+        users: Object.fromEntries(
+          [...data.users.entries()].map(([u, i]) => [u, { count: i.count, latest: i.latest }])
+        )
+      },
+      geometry: { type: 'Polygon', coordinates: coords }
+    });
+  }
+  const geojson = { type: 'FeatureCollection', features };
+  const blob = new Blob([JSON.stringify(geojson, null, 2)], { type: 'application/geo+json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'osm_edit_mesh.geojson';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function searchMunicipality() {
+  const query = document.getElementById('muni-search').value.trim();
+  if (!query) {
+    updateStatus('市町村名を入力してください。');
+    return;
+  }
+  const select = document.getElementById('muni-results');
+  select.style.display = 'none';
+  select.innerHTML = '';
+  updateStatus(`「${query}」を検索中...`);
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&countrycodes=jp&limit=8&addressdetails=1&featuretype=settlement`;
+    const res = await fetch(url, {
+      headers: { 'Accept-Language': 'ja' }
+    });
+    if (!res.ok) throw new Error(`Nominatim error ${res.status}`);
+    const results = await res.json();
+    if (results.length === 0) {
+      updateStatus('該当する市町村が見つかりませんでした。');
+      return;
+    }
+    results.forEach((r, i) => {
+      const opt = document.createElement('option');
+      opt.value = i;
+      opt.textContent = r.display_name;
+      opt.dataset.bbox = JSON.stringify(r.boundingbox);
+      select.appendChild(opt);
+    });
+    select.style.display = 'block';
+    select.selectedIndex = 0;
+    updateStatus(`${results.length}件見つかりました。リストから選択してください。`);
+    // Auto-select first if only one
+    if (results.length === 1) {
+      applyMunicipality(0);
+    }
+  } catch (err) {
+    updateStatus(`検索エラー: ${err.message}`);
+  }
+}
+
+function applyMunicipality(index) {
+  const select = document.getElementById('muni-results');
+  const opt = select.options[index];
+  if (!opt) return;
+  const bbox = JSON.parse(opt.dataset.bbox); // [minlat, maxlat, minlon, maxlon]
+  const south = parseFloat(bbox[0]);
+  const north = parseFloat(bbox[1]);
+  const west = parseFloat(bbox[2]);
+  const east = parseFloat(bbox[3]);
+  areaBounds = L.latLngBounds([south, west], [north, east]);
+  drawnItems.clearLayers();
+  const rect = L.rectangle(areaBounds, { color: '#ff6600', weight: 2, fillOpacity: 0.08, dashArray: '5,5' });
+  drawnItems.addLayer(rect);
+  map.fitBounds(areaBounds, { padding: [30, 30] });
+  updateStatus(`エリアを設定しました: ${opt.textContent}`);
+  select.style.display = 'none';
+}
+
+document.getElementById('use-bounds').addEventListener('click', () => {
+  areaBounds = map.getBounds();
+  drawnItems.clearLayers();
+  const rect = L.rectangle(areaBounds, { color: '#1a73e8', weight: 2, fillOpacity: 0.1, dashArray: '5,5' });
+  drawnItems.addLayer(rect);
+  updateStatus('現在の表示範囲をエリアに設定しました。');
+});
+
+document.getElementById('clear-area').addEventListener('click', () => {
+  drawnItems.clearLayers();
+  areaBounds = null;
+  document.getElementById('muni-results').style.display = 'none';
+  updateStatus('エリアをクリアしました。');
+});
+
+document.getElementById('muni-btn').addEventListener('click', searchMunicipality);
+document.getElementById('muni-search').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') searchMunicipality();
+});
+document.getElementById('muni-results').addEventListener('change', (e) => {
+  applyMunicipality(e.target.selectedIndex);
+});
+
+document.getElementById('query-btn').addEventListener('click', runQuery);
+document.getElementById('clear-layers').addEventListener('click', () => {
+  Object.values(gridLayers).forEach(lg => map.removeLayer(lg));
+  Object.values(pointLayers).forEach(lg => map.removeLayer(lg));
+  gridLayers = {};
+  pointLayers = {};
+  cellData = {};
+  window._rawPoints = {};
+  document.getElementById('legend').innerHTML = '';
+  document.getElementById('export-btn').disabled = true;
+  updateStatus('結果をクリアしました。');
+});
+document.getElementById('export-btn').addEventListener('click', exportGeoJSON);
+
+document.getElementById('display-mode').addEventListener('change', () => {
+  const usernames = getUsernames();
+  if (usernames.length && Object.keys(cellData).length) {
+    renderGrid(usernames);
+    updateStatus('表示を切り替えました。', 'success');
+  }
+});
+
+initMap();
+</script>
+</body>
+</html>
