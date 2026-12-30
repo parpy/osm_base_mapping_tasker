@@ -38,7 +38,7 @@
   button.secondary:hover { background: #5a6268; }
   .row { display: flex; gap: 8px; }
   .row > * { flex: 1; }
-  #status { padding: 10px; background: #e9ecef; border-radius: 4px; font-size: 0.85rem; min-height: 60px; white-space: pre-wrap; border: 2px solid transparent; }
+  #status { padding: 10px; background: #e9ecef; border-radius: 4px; font-size: 0.85rem; min-height: 120px; max-height: 240px; overflow-y: auto; white-space: pre-wrap; border: 2px solid transparent; }
   #status.error { background: #f8d7da; border-color: #f5c6cb; color: #721c24; }
   #status.success { background: #d4edda; border-color: #c3e6cb; color: #155724; }
   #status.working { background: #fff3cd; border-color: #ffeaa7; color: #856404; }
@@ -129,6 +129,17 @@
   </div>
 
   <div>
+    <label>JOSM用 矩形選択</label>
+    <div class="row">
+      <label style="display:flex;align-items:center;gap:6px;font-weight:normal;">
+        <input type="checkbox" id="josm-select-mode"> 矩形選択モード
+      </label>
+      <button id="josm-download" type="button" class="secondary" disabled>JOSMにダウンロード</button>
+    </div>
+    <p class="note">オンにするとマップのドラッグ移動が無効になり、ドラッグで矩形を描画できます。矩形選択後にダウンロードできます。</p>
+  </div>
+
+  <div>
     <button id="export-btn" type="button" class="secondary" disabled>メッシュをGeoJSONでエクスポート</button>
     <p class="note">共有用に結果を保存できます。検索条件はクッキーで記憶します（外部サイトに置いても維持されます）。</p>
   </div>
@@ -157,7 +168,30 @@ let gridLayers = {}; // user -> L.layerGroup
 let pointLayers = {}; // user -> L.layerGroup for raw points
 let cellData = {}; // key -> { bounds, users: Map }
 let baseLayers = {};
-let currentBase = null;
+let josmSelectMode = false;
+let josmBounds = null;
+let josmRectLayer = null;
+let isDrawing = false;
+let drawStart = null;
+
+function setJosmSelectMode(enabled) {
+  josmSelectMode = enabled;
+  if (map) {
+    if (enabled) {
+      map.dragging.disable();
+      map.getContainer().style.cursor = 'crosshair';
+    } else {
+      map.dragging.enable();
+      map.getContainer().style.cursor = '';
+      if (josmRectLayer) {
+        map.removeLayer(josmRectLayer);
+        josmRectLayer = null;
+      }
+      josmBounds = null;
+      document.getElementById('josm-download').disabled = true;
+    }
+  }
+}
 
 function setCookie(name, value, days = 30) {
   const d = new Date();
@@ -227,6 +261,30 @@ function initMap() {
     setTimeout(() => {
       if (map) map.invalidateSize();
     }, 200);
+
+    // JOSM rectangle drawing handlers
+    map.on('mousedown', (e) => {
+      if (!josmSelectMode) return;
+      isDrawing = true;
+      drawStart = e.latlng;
+      if (josmRectLayer) map.removeLayer(josmRectLayer);
+    });
+    map.on('mousemove', (e) => {
+      if (!josmSelectMode || !isDrawing || !drawStart) return;
+      const bounds = L.latLngBounds(drawStart, e.latlng);
+      if (josmRectLayer) map.removeLayer(josmRectLayer);
+      josmRectLayer = L.rectangle(bounds, { color: '#e41a1c', weight: 2, fillOpacity: 0.15, dashArray: '4,4' }).addTo(map);
+    });
+    map.on('mouseup', (e) => {
+      if (!josmSelectMode || !isDrawing) return;
+      isDrawing = false;
+      if (drawStart) {
+        josmBounds = L.latLngBounds(drawStart, e.latlng);
+        document.getElementById('josm-download').disabled = false;
+        updateStatus('JOSM用矩形を選択しました。ダウンロードボタンを押してください。', 'success');
+      }
+      drawStart = null;
+    });
   } catch (err) {
     console.error('Map init error:', err);
     updateStatus('マップの初期化に失敗しました。ブラウザのコンソールを確認してください。\n（file:// で開いている場合は、簡易HTTPサーバーでの利用を推奨します）', 'error');
@@ -692,8 +750,44 @@ document.getElementById('use-bounds').addEventListener('click', () => {
 document.getElementById('clear-area').addEventListener('click', () => {
   drawnItems.clearLayers();
   areaBounds = null;
-  document.getElementById('muni-results').style.display = 'none';
-  updateStatus('エリアをクリアしました。');
+  document.getElementById('draw-info').textContent = 'エリアをクリアしました。';
+});
+
+document.getElementById('josm-download').addEventListener('click', () => {
+  if (!josmBounds) {
+    updateStatus('先に矩形を選択してください（矩形選択モードをオンにしてマップ上でドラッグ）。', 'error');
+    return;
+  }
+  const south = josmBounds.getSouth();
+  const north = josmBounds.getNorth();
+  const west = josmBounds.getWest();
+  const east = josmBounds.getEast();
+  const url = `http://127.0.0.1:8111/load_and_zoom?left=${west}&right=${east}&top=${north}&bottom=${south}`;
+
+  updateStatus('JOSMにダウンロードを指示中...', 'working');
+
+  try {
+    const iframe = document.createElement('iframe');
+    iframe.style.display = 'none';
+    iframe.src = url;
+    document.body.appendChild(iframe);
+    setTimeout(() => {
+      try { document.body.removeChild(iframe); } catch (e) {}
+    }, 2000);
+    updateStatus('JOSMにダウンロード指示を送信しました。\n反応しない場合：\n・JOSMが起動しているか\n・設定→リモートコントロールが有効か\nを確認してください。\n\n手動URL:\n' + url, 'success');
+  } catch (err) {
+    console.error(err);
+    updateStatus('送信に失敗しました。以下のURLをブラウザで直接開いてください：\n' + url, 'error');
+  }
+});
+
+document.getElementById('josm-select-mode').addEventListener('change', (e) => {
+  setJosmSelectMode(e.target.checked);
+  if (e.target.checked) {
+    updateStatus('矩形選択モード: マップ上でドラッグして範囲を指定してください。', 'working');
+  } else {
+    updateStatus('矩形選択モードを解除しました。', '');
+  }
 });
 
 document.getElementById('muni-btn').addEventListener('click', searchMunicipality);
